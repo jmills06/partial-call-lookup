@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' https://xmldata.qrz.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <title>Partial call lookup</title>
@@ -47,6 +47,15 @@ mark.near{background:none;color:inherit;border-bottom:3px dashed var(--mark);bor
 dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 24px;margin:0}
 dt{font:600 16px/1.5 var(--mono)}dd{margin:0;color:var(--muted)}
 #data{border-top:1px solid var(--line);padding-top:24px;margin-bottom:32px}
+#qrz{border-top:1px solid var(--line);padding-top:24px;margin-top:16px}
+#signin{display:grid;grid-template-columns:1fr 1fr;gap:16px 8px;margin-bottom:16px}
+#signin input{display:block;width:100%;height:44px;margin-top:4px;padding:0 12px;font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--muted);border-radius:8px}
+#signin button{justify-self:start}
+#qrzmsg.bad{color:var(--error)}
+.found{display:block;margin-top:8px;font-size:16px;overflow-wrap:anywhere}
+.found a{color:inherit}
+.stack{flex:1;min-width:0}
+button:disabled{color:var(--muted);cursor:default}
 textarea{width:100%;height:160px;padding:12px;font:14px/1.5 var(--mono);color:var(--text);background:var(--panel);border:1px solid var(--muted);border-radius:8px;margin:8px 0 16px}
 label{font-weight:500;font-size:14px}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
@@ -68,6 +77,17 @@ label{font-weight:500;font-size:14px}
   <textarea id="paste" spellcheck="false" placeholder="callsign,first_name,last_name,town,status"></textarea>
   <div class="row"><button id="load">Load pasted list</button><button id="clear">Delete all lists</button></div>
   <p id="msg" role="status"></p>
+  <div id="qrz">
+    <h2>QRZ lookups</h2>
+    <p class="muted">Needs a QRZ XML subscription. Your password goes only to QRZ and is not saved by this page. The sign-in key QRZ sends back is kept in this browser until it expires or you sign out.</p>
+    <form id="signin">
+      <label>QRZ username<input id="quser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label>QRZ password<input id="qpass" name="password" type="password" autocomplete="current-password" required></label>
+      <button id="qgo">Sign in to QRZ</button>
+    </form>
+    <button id="qout" hidden>Sign out of QRZ</button>
+    <p id="qrzmsg" role="status"></p>
+  </div>
 </section>
 
 <div class="search"><input id="q" type="text" aria-label="What you heard" placeholder="8JK" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" autofocus><button id="reset">Clear</button></div>
@@ -301,6 +321,54 @@ function qrz(call, cls) {
   var a = el('a', 'btn ' + (cls || ''), 'QRZ'); a.href = 'https://www.qrz.com/db/' + encodeURIComponent(call); a.target = '_blank'; a.rel = 'noopener noreferrer';
   a.setAttribute('aria-label', 'Open ' + call + ' on QRZ.com'); return a;
 }
+/* QRZ XML service. POST keeps the password and key out of web addresses. */
+var QKEY = 'partial-call-qrz', qkey = '', looked = new Map();
+try { qkey = localStorage.getItem(QKEY) || ''; } catch (e) {}
+function setKey(k) { qkey = k; try { if (k) localStorage.setItem(QKEY, k); else localStorage.removeItem(QKEY); } catch (e) {} $('signin').hidden = !!k; $('qout').hidden = !k; }
+function qrzSay(text, bad) { $('qrzmsg').textContent = text; $('qrzmsg').className = bad ? 'bad' : ''; }
+function qrzAsk(params) {
+  params.agent = 'partial-call-lookup';
+  return fetch('https://xmldata.qrz.com/xml/current/', { method: 'POST', body: new URLSearchParams(params), credentials: 'omit', signal: AbortSignal.timeout(10000) })
+    .then(function (r) { if (!r.ok) throw new Error('QRZ returned an error (' + r.status + ').'); return r.text(); })
+    .then(function (t) {
+      var x = new DOMParser().parseFromString(t, 'text/xml');
+      var read = function (parent) { var o = {}, n = x.getElementsByTagName(parent)[0]; if (n) Array.from(n.children).forEach(function (c) { o[c.localName] = c.textContent.trim(); }); return o; };
+      return { session: read('Session'), station: read('Callsign') };
+    });
+}
+function lookup(call) {
+  if (looked.has(call)) return;
+  looked.set(call, { busy: true }); render();
+  var asked = qkey;
+  qrzAsk({ s: qkey, callsign: call }).then(function (r) {
+    if (r.station.call) { looked.set(call, r.station); return; }
+    var err = r.session.Error || '';
+    if (/not found/i.test(err)) { looked.set(call, { none: true }); return; }
+    if (!r.session.Key) {
+      looked.delete(call);
+      if (asked === qkey) { setKey(''); qrzSay('QRZ signed you out' + (err ? ' (' + err + ')' : '') + '. Sign in again.', true); }
+      return 'QRZ sign-in expired. Sign in again under Station lists.';
+    }
+    looked.delete(call); return 'QRZ: ' + (err || 'no details returned');
+  }).catch(function () { looked.delete(call); return 'Could not reach QRZ. Try again.'; })
+    .then(function (msg) { render(); if (msg) $('status').textContent = msg; });
+}
+function qrzControl(call) {
+  if (!qkey || looked.has(call) && !looked.get(call).busy) return qrz(call);
+  var b = el('button', '', looked.has(call) ? 'Looking…' : 'Look up');
+  b.disabled = looked.has(call); b.setAttribute('aria-label', 'Look up ' + call + ' on QRZ');
+  b.addEventListener('click', function () { lookup(call); $('q').focus(); });
+  return b;
+}
+function qrzDetails(call) {
+  var d = looked.get(call); if (!d || d.busy) return null;
+  if (d.none) return el('span', 'found', 'QRZ has no listing for ' + call + '.');
+  var name = [d.fname, d.name].filter(Boolean).join(' '), us = /^united states$/i.test(d.country || '');
+  if (d.nickname && (d.fname || '').toLowerCase().indexOf(d.nickname.toLowerCase()) < 0) name += ' (' + d.nickname + ')';
+  var bits = [name, [d.addr2, d.state, us ? '' : d.country].filter(Boolean).join(', ')];
+  if (d.grid) bits.push('grid ' + d.grid);
+  return el('span', 'found', 'QRZ: ' + (d.call.toUpperCase() !== call ? 'now ' + d.call.toUpperCase() + ' · ' : '') + bits.filter(Boolean).join(' · '));
+}
 function why(hit) {
   var s = hit.s, bits = [];
   if (s.town) bits.push(s.town + (s.state && s.state !== 'MI' ? ', ' + s.state : ''));
@@ -328,12 +396,15 @@ function render() {
     b.appendChild(call); b.appendChild(el('span', 'who', hit.s.name || 'No name on file')); b.appendChild(el('span', 'why', why(hit)));
     b.title = 'Copy ' + hit.s.call; b.setAttribute('aria-label', 'Copy ' + hit.s.call + ', ' + (hit.s.name || 'no name') + ', ' + why(hit));
     b.addEventListener('click', function () { copy(hit.s.call); });
-    li.appendChild(b); li.appendChild(qrz(hit.s.call)); list.appendChild(li);
+    var stack = el('div', 'stack'), more = qrzDetails(hit.s.call);
+    stack.appendChild(b); if (more) stack.appendChild(more);
+    li.appendChild(stack); li.appendChild(qrzControl(hit.s.call)); list.appendChild(li);
   });
   var typed = cleanCall(q), full = /^[A-Z]{1,2}\d[A-Z]{1,3}$/.test(typed) && !stations.some(function (s) { return s.call === typed; });
   if (full && q) {
     var li = el('li'), box = el('div', 'pick'); box.appendChild(el('span', 'call', typed)); box.appendChild(el('span', 'why', fcc ? 'As typed. Not in your lists or the FCC list for MI, OH, IN, IL and WI.' : 'As typed. Not in your lists.'));
-    li.appendChild(box); li.appendChild(qrz(typed)); list.appendChild(li);
+    var extra = qrzDetails(typed); if (extra) box.appendChild(extra);
+    li.appendChild(box); li.appendChild(qrzControl(typed)); list.appendChild(li);
   }
   var msg = '';
   if (!stations.length) msg = 'No station lists loaded yet.';
@@ -371,10 +442,22 @@ $('file').addEventListener('change', function () {
   var files = Array.from(this.files), input = this;
   Promise.all(files.map(function (f) { return f.text(); })).then(function (texts) { show(texts.map(function (t, i) { return load(t, files[i].name); })); input.value = ''; });
 });
+$('signin').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var pass = $('qpass').value; $('qgo').disabled = true; qrzSay('Signing in…');
+  qrzAsk({ username: $('quser').value.trim(), password: pass }).then(function (r) {
+    if (!r.session.Key) { qrzSay('QRZ said: ' + (r.session.Error || 'sign-in failed'), true); return; }
+    $('qpass').value = ''; setKey(r.session.Key); looked.clear(); render();
+    var sub = r.session.SubExp || '';
+    qrzSay(/non-subscriber/i.test(sub) ? 'Signed in, but QRZ says this account has no XML subscription, so details will be limited.' : 'Signed in to QRZ.');
+  }).catch(function () { qrzSay('Could not reach QRZ. Try again.', true); }).then(function () { $('qgo').disabled = false; });
+});
+$('qout').addEventListener('click', function () { setKey(''); looked.clear(); render(); qrzSay('Signed out of QRZ on this page.'); });
 $('clear').addEventListener('click', function () {
   if (!window.confirm('Delete every station list from this browser?')) return;
   try { localStorage.removeItem(KEY); } catch (e) {} db = emptyDb(); refresh(); show([{ text: 'All lists deleted.' }]);
 });
+setKey(qkey);
 refresh();
 openData(!ownCount);
 // Opened as a local file, the browser blocks this and the page works from your lists alone.
