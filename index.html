@@ -31,9 +31,9 @@ button.primary{background:var(--text);color:var(--bg);border-color:var(--text)}
 .search button{height:64px}
 #status{min-height:24px;margin:8px 0 16px}
 ol{list-style:none;margin:0;padding:0}
-#results li{display:flex;align-items:center;gap:16px;padding:12px 0;border-top:1px solid var(--line)}
+#results li{padding:12px 0 16px;border-top:1px solid var(--line)}
 #results li.first{padding:16px 0 24px;border-top:0}
-.pick{flex:1;min-width:0;display:block;height:auto;min-height:44px;padding:4px 0;border:0;background:none;text-align:left;font-weight:400;white-space:normal}
+.pick{width:100%;display:block;height:auto;min-height:44px;padding:4px 0;border:0;background:none;text-align:left;font-weight:400;white-space:normal}
 .pick:active{background:none}
 .call{display:block;font:600 20px/1.3 var(--mono);letter-spacing:.02em}
 .first .call{font-size:56px;line-height:1.1;margin-bottom:8px}
@@ -54,7 +54,7 @@ dt{font:600 16px/1.5 var(--mono)}dd{margin:0;color:var(--muted)}
 #qrzmsg.bad{color:var(--error)}
 .found{display:block;margin-top:8px;font-size:16px;overflow-wrap:anywhere}
 .found a{color:inherit}
-.stack{flex:1;min-width:0}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 button:disabled{color:var(--muted);cursor:default}
 textarea{width:100%;height:160px;padding:12px;font:14px/1.5 var(--mono);color:var(--text);background:var(--panel);border:1px solid var(--muted);border-radius:8px;margin:8px 0 16px}
 label{font-weight:500;font-size:14px}
@@ -101,7 +101,7 @@ label{font-weight:500;font-size:14px}
     <dt>K8J?U</dt><dd>one character you missed</dd>
     <dt>8 K james</dt><dd>add a name or town</dd>
   </dl>
-  <p class="muted" style="margin-top:16px">Enter copies the top call. Esc clears.</p>
+  <p class="muted" style="margin-top:16px">Enter copies the top call. Shift+Enter copies the first name. Esc clears.</p>
 </section>
 </main>
 <script>
@@ -195,7 +195,7 @@ function buildStations(db) {
   var map = new Map();
   function get(call) { if (!map.has(call)) map.set(call, { call: call, name: '', town: '', status: '', seen: 0, alias: '' }); return map.get(call); }
   Object.keys(db.roster).forEach(function (k) { var s = get(k), r = db.roster[k]; s.name = r.name; s.town = r.town; s.status = r.status || 'roster'; });
-  Object.keys(db.history).forEach(function (k) { var s = get(k.split('|').pop()); s.seen++; s.alias += ' ' + db.history[k]; if (!s.status && db.history[k].length > s.name.length) s.name = db.history[k]; });
+  Object.keys(db.history).forEach(function (k) { var s = get(k.split('|').pop()); s.seen++; s.alias += ' ' + db.history[k]; var g = db.history[k].split(' ')[0]; if (g) { s.goes = s.goes || {}; s.goes[g] = (s.goes[g] || 0) + 1; } if (!s.status && db.history[k].length > s.name.length) s.name = db.history[k]; });
   Object.keys(db.stats).forEach(function (k) { var s = get(k); s.seen = Math.max(s.seen, db.stats[k].n); s.alias += ' ' + db.stats[k].name; if (!s.status && db.stats[k].name.length > s.name.length) s.name = db.stats[k].name; });
   return Array.from(map.values());
 }
@@ -378,6 +378,20 @@ function why(hit) {
   if (hit.m.near) bits.push('sounds similar'); if (hit.m.off) bits.push('one character different'); if (hit.m.gaps) bits.push('letters in between');
   return bits.join(' · ');
 }
+// The name used most on past nets, then the listed first name, then QRZ's. Clubs have no first name.
+function firstName(call, s) {
+  var goes = s && s.goes, d = looked.get(call) || {};
+  if (goes) return Object.keys(goes).sort(function (a, b) { return goes[b] - goes[a]; })[0];
+  var name = s && s.name || d.nickname || d.fname || '';
+  return /\b(club|radio|assoc|association|society|inc|group|team|league|university|school)\b/i.test(name) ? '' : name.split(' ')[0];
+}
+function actions(call, s) {
+  var box = el('div', 'acts'), name = firstName(call, s), c = el('button', '', 'Copy call');
+  c.setAttribute('aria-label', 'Copy call ' + call); c.addEventListener('click', function () { copy(call); }); box.appendChild(c);
+  if (name) { var n = el('button', '', 'Copy ' + name); n.setAttribute('aria-label', 'Copy first name ' + name); n.addEventListener('click', function () { copy(name); }); box.appendChild(n); }
+  box.appendChild(qrzControl(call));
+  return box;
+}
 function copy(call) {
   function say(ok) { $('status').textContent = ok ? call + ' copied' : 'Could not copy ' + call; }
   function old() { var t = el('textarea'); t.value = call; document.body.appendChild(t); t.select(); var ok = false; try { ok = document.execCommand('copy'); } catch (e) {} t.remove(); $('q').focus(); say(ok); }
@@ -396,15 +410,15 @@ function render() {
     b.appendChild(call); b.appendChild(el('span', 'who', hit.s.name || 'No name on file')); b.appendChild(el('span', 'why', why(hit)));
     b.title = 'Copy ' + hit.s.call; b.setAttribute('aria-label', 'Copy ' + hit.s.call + ', ' + (hit.s.name || 'no name') + ', ' + why(hit));
     b.addEventListener('click', function () { copy(hit.s.call); });
-    var stack = el('div', 'stack'), more = qrzDetails(hit.s.call);
-    stack.appendChild(b); if (more) stack.appendChild(more);
-    li.appendChild(stack); li.appendChild(qrzControl(hit.s.call)); list.appendChild(li);
+    var more = qrzDetails(hit.s.call);
+    li.appendChild(b); if (more) li.appendChild(more);
+    li.appendChild(actions(hit.s.call, hit.s)); list.appendChild(li);
   });
   var typed = cleanCall(q), full = /^[A-Z]{1,2}\d[A-Z]{1,3}$/.test(typed) && !stations.some(function (s) { return s.call === typed; });
   if (full && q) {
     var li = el('li'), box = el('div', 'pick'); box.appendChild(el('span', 'call', typed)); box.appendChild(el('span', 'why', fcc ? 'As typed. Not in your lists or the FCC list for MI, OH, IN, IL and WI.' : 'As typed. Not in your lists.'));
     var extra = qrzDetails(typed); if (extra) box.appendChild(extra);
-    li.appendChild(box); li.appendChild(qrzControl(typed)); list.appendChild(li);
+    li.appendChild(box); li.appendChild(actions(typed, null)); list.appendChild(li);
   }
   var msg = '';
   if (!stations.length) msg = 'No station lists loaded yet.';
@@ -433,7 +447,9 @@ function show(results) { $('msg').textContent = results.map(function (r) { retur
 
 var soon;
 $('q').addEventListener('input', function () { clearTimeout(soon); soon = setTimeout(render, 60); });
-$('q').addEventListener('keydown', function (e) { if (e.key !== 'Enter') return; clearTimeout(soon); render(); if (current[0]) copy(current[0].s.call); });
+$('q').addEventListener('keydown', function (e) { if (e.key !== 'Enter') return; clearTimeout(soon); render(); if (!current[0]) return;
+  var top = current[0].s, name = firstName(top.call, top);
+  if (!e.shiftKey) copy(top.call); else if (name) copy(name); else $('status').textContent = 'No first name for ' + top.call; });
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { $('q').value = ''; render(); $('q').focus(); } });
 $('reset').addEventListener('click', function () { $('q').value = ''; render(); $('q').focus(); });
 $('toggle').addEventListener('click', function () { openData($('data').hidden); });
