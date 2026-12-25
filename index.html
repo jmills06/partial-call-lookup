@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Partial call lookup</title>
+<style>
+:root{color-scheme:light dark;--bg:#f7f7f4;--panel:#fff;--text:#1b1c1a;--muted:#5d605a;--line:#d9dad3;--mark:#ffe100;--marktext:#1b1c1a;--focus:#1b1c1a;--error:#a3261b;
+--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+@media(prefers-color-scheme:dark){:root{--bg:#161714;--panel:#20221e;--text:#f1f2ec;--muted:#a7aaa0;--line:#383b34;--focus:#ffe100;--error:#ff9b8f}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding:24px 16px 64px}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:16px}
+h1{font-size:16px;font-weight:600;margin:0}
+h2{font-size:20px;line-height:1.2;margin:0 0 8px}
+p{margin:0 0 16px}
+.muted{color:var(--muted);font-size:14px}
+button,.btn{font:inherit;font-size:14px;font-weight:500;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}
+button:hover,.btn:hover{border-color:var(--muted)}
+button:active,.btn:active{background:var(--bg)}
+button.primary{background:var(--text);color:var(--bg);border-color:var(--text)}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.search{display:flex;gap:8px}
+#q{flex:1;min-width:0;height:64px;padding:0 16px;font:600 28px/1 var(--mono);text-transform:uppercase;color:var(--text);background:var(--panel);border:2px solid var(--text);border-radius:8px}
+#q::placeholder{color:var(--muted);font-weight:400}
+.search button{height:64px}
+#status{min-height:24px;margin:8px 0 16px}
+ol{list-style:none;margin:0;padding:0}
+#results li{display:flex;align-items:center;gap:16px;padding:12px 0;border-top:1px solid var(--line)}
+#results li.first{padding:16px 0 24px;border-top:0}
+.pick{flex:1;min-width:0;display:block;height:auto;min-height:44px;padding:4px 0;border:0;background:none;text-align:left;font-weight:400;white-space:normal}
+.pick:active{background:none}
+.call{display:block;font:600 20px/1.3 var(--mono);letter-spacing:.02em}
+.first .call{font-size:56px;line-height:1.1;margin-bottom:8px}
+.who{display:block;font-size:16px;overflow-wrap:anywhere}
+.first .who{font-size:20px;font-weight:600;line-height:1.3}
+.why{display:block;color:var(--muted);font-size:14px}
+mark{background:var(--mark);color:var(--marktext);border-radius:2px}
+mark.near{background:none;color:inherit;border-bottom:3px dashed var(--mark);border-radius:0}
+@media(prefers-color-scheme:light){mark.near{border-color:#a08d00}}
+.help{border-top:1px solid var(--line);padding-top:16px}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 24px;margin:0}
+dt{font:600 16px/1.5 var(--mono)}dd{margin:0;color:var(--muted)}
+#data{border-top:1px solid var(--line);padding-top:24px;margin-bottom:32px}
+textarea{width:100%;height:160px;padding:12px;font:14px/1.5 var(--mono);color:var(--text);background:var(--panel);border:1px solid var(--muted);border-radius:8px;margin:8px 0 16px}
+label{font-weight:500;font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+#msg{white-space:pre-line}#msg.bad{color:var(--error)}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+.file:focus-within{outline:3px solid var(--focus);outline-offset:2px}
+@media(max-width:420px){.first .call{font-size:40px}#q{font-size:20px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Partial call lookup</h1><button id="toggle" aria-expanded="false" aria-controls="data">Station lists</button></header>
+
+<section id="data" hidden>
+  <h2>Load your station lists</h2>
+  <p class="muted">Net history, net stats or a roster, as CSV or a table copied from a page. Everything stays in this browser. Loading the same net twice won't double count it.</p>
+  <div class="row"><label class="btn file">Choose files<input id="file" type="file" accept=".csv,.tsv,.txt" multiple></label></div>
+  <label for="paste">Or paste here</label>
+  <textarea id="paste" spellcheck="false" placeholder="callsign,first_name,last_name,town,status"></textarea>
+  <div class="row"><button id="load">Load pasted list</button><button id="clear">Delete all lists</button></div>
+  <p id="msg" role="status"></p>
+</section>
+
+<div class="search"><input id="q" type="text" aria-label="What you heard" placeholder="8JK" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" autofocus><button id="reset">Clear</button></div>
+<p id="status" class="muted" role="status"></p>
+<ol id="results"></ol>
+
+<section id="help" class="help">
+  <dl>
+    <dt>JKU</dt><dd>any piece of the call</dd>
+    <dt>K8 KU</dt><dd>pieces in order, with a gap between</dd>
+    <dt>K8J?U</dt><dd>one character you missed</dd>
+    <dt>8 K james</dt><dd>add a name or town</dd>
+  </dl>
+  <p class="muted" style="margin-top:16px">Enter copies the top call. Esc clears.</p>
+</section>
+</main>
+<script>
+(function () {
+'use strict';
+var KEY = 'partial-call-v1';
+var CALL = /^[A-Z0-9]{1,3}\d[A-Z]{1,4}$/;
+// Letters and digits that get confused by ear.
+var GROUPS = ['BCDEGPTVZ', 'AHJK', 'MN', 'FSX', 'IY', 'QU', '59', '19', '23'];
+
+/* ---------- reading lists ---------- */
+function splitLine(line, sep) {
+  var out = [], cur = '', quoted = false;
+  for (var i = 0; i < line.length; i++) {
+    var c = line[i];
+    if (quoted) { if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else quoted = false; } else cur += c; }
+    else if (c === '"' && cur === '') quoted = true;
+    else if (c === sep) { out.push(cur.trim()); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur.trim());
+  return out;
+}
+function cleanCall(v) { return String(v || '').toUpperCase().trim().split('/')[0].replace(/\s+/g, ''); }
+
+function parse(text) {
+  var tables = [], table = null, ignored = 0;
+  text.replace(/^\uFEFF/, '').split(/\r?\n/).forEach(function (line) {
+    if (!line.trim() || /^\s*```/.test(line)) { table = null; return; }
+    var cells = splitLine(line, line.indexOf('\t') >= 0 ? '\t' : ',');
+    var heads = cells.map(function (h) { return h.toLowerCase().replace(/[^a-z]+/g, ' ').trim(); });
+    var at = heads.findIndex(function (h) { return /^(call|callsign|call sign|station|station callsign)$/.test(h); });
+    if (at >= 0) { table = { heads: heads, call: at, rows: [] }; tables.push(table); return; }
+    if (!table) { ignored++; return; }
+    table.rows.push(cells);
+  });
+  return { tables: tables, ignored: ignored };
+}
+function column(heads, re) { return heads.findIndex(function (h) { return re.test(h); }); }
+
+function importText(text, db) {
+  var parsed = parse(text), report = { history: 0, roster: 0, stats: 0, unused: 0, skipped: [], tables: parsed.tables.length };
+  parsed.tables.forEach(function (t) {
+    var h = t.heads, c = {
+      date: column(h, /^(net date|date)$/), type: column(h, /^(net type|type|net)$/), first: column(h, /^first( name)?$/), last: column(h, /^last( name)?$/),
+      name: column(h, /^(name|operator|operator name|full name)$/), town: column(h, /^(town|city|location|qth)$/), status: column(h, /^(status|member status)$/),
+      count: column(h, /^(count|total|total nets|nets|check ?ins?|total check ?ins?|check in count|nets attended|times)$/)
+    };
+    var kind = c.date >= 0 ? 'history' : c.count >= 0 ? 'stats' : (c.first >= 0 || c.last >= 0 || c.name >= 0) ? 'roster' : '';
+    if (!kind) { report.unused++; return; }
+    t.rows.forEach(function (r) {
+      var get = function (i) { return i >= 0 ? (r[i] || '') : ''; };
+      var call = cleanCall(r[t.call]);
+      if (!CALL.test(call)) { report.skipped.push(r[t.call] || '(blank)'); return; }
+      var name = get(c.name) || (get(c.first) + ' ' + get(c.last)).trim();
+      name = name.replace(/\[[^\]]*\]|\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+      if (kind === 'history') {
+        db.history[[get(c.date), get(c.type).toLowerCase(), call].join('|')] = name;
+      } else if (kind === 'stats') {
+        var n = parseInt(get(c.count).replace(/,/g, ''), 10);
+        if (!(n >= 0)) { report.skipped.push(call + ' (no count)'); return; }
+        db.stats[call] = { n: n, name: name };
+      } else db.roster[call] = { name: name, town: get(c.town), status: get(c.status).toLowerCase() };
+      report[kind]++;
+    });
+  });
+  return report;
+}
+function emptyDb() { return { history: {}, stats: {}, roster: {} }; }
+
+function buildStations(db) {
+  var map = new Map();
+  function get(call) { if (!map.has(call)) map.set(call, { call: call, name: '', town: '', status: '', seen: 0, alias: '' }); return map.get(call); }
+  Object.keys(db.roster).forEach(function (k) { var s = get(k), r = db.roster[k]; s.name = r.name; s.town = r.town; s.status = r.status || 'roster'; });
+  Object.keys(db.history).forEach(function (k) { var s = get(k.split('|').pop()); s.seen++; s.alias += ' ' + db.history[k]; if (!s.status && db.history[k].length > s.name.length) s.name = db.history[k]; });
+  Object.keys(db.stats).forEach(function (k) { var s = get(k); s.seen = Math.max(s.seen, db.stats[k].n); s.alias += ' ' + db.stats[k].name; if (!s.status && db.stats[k].name.length > s.name.length) s.name = db.stats[k].name; });
+  return Array.from(map.values());
+}
+
+/* ---------- matching ---------- */
+var NICK = 'MICHAEL MIKE,JAMES JIM JIMMY,JOSEPH JOE,RICHARD RICK DICK RICH,ROBERT BOB ROB BOBBY,WILLIAM BILL WILL,THOMAS TOM,DAVID DAVE,STEPHEN STEVEN STEVE,CHARLES CHUCK CHARLIE,EDWARD ED EDDIE,GERALD JERRY,DANIEL DAN,DONALD DON,RONALD RON,KENNETH KEN,TIMOTHY TIM,GREGORY GREG,JEFFREY JEFF,ANTHONY TONY,LAWRENCE LARRY,MARTIN MARTY,TERRENCE TERRY,MATTHEW MATT,ANDREW ANDY DREW,CHRISTOPHER CHRIS,NICHOLAS NICK,PATRICK PAT,RAYMOND RAY,DOUGLAS DOUG,PHILIP PHILLIP PHIL,FREDERICK FRED,SAMUEL SAM,BENJAMIN BEN,ALEXANDER ALEX,KATHLEEN KATHY,DEBORAH DEBRA DEB,SUSAN SUE,ELIZABETH LIZ BETH'
+  .split(',').map(function (g) { return g.split(' '); });
+function alike(a, b) { return GROUPS.some(function (g) { return g.indexOf(a) >= 0 && g.indexOf(b) >= 0; }); }
+
+// Place pieces in order. Returns the best {near, at} or null. at[i] is 1 exact, 2 sound-alike.
+function place(call, pieces, maxNear, any) {
+  var best = null;
+  (function go(p, from, near, at) {
+    if (best && near >= best.near) return;
+    if (p === pieces.length) { best = { near: near, at: at.slice() }; return; }
+    var piece = pieces[p];
+    for (var s = from; s + piece.length <= call.length; s++) {
+      var n = near, next = at.slice(), ok = true;
+      for (var i = 0; i < piece.length && ok; i++) {
+        var want = piece[i], have = call[s + i];
+        if (want === '?') continue;
+        if (want === have) next[s + i] = 1;
+        else if (n < maxNear && (any || alike(want, have))) { next[s + i] = 2; n++; }
+        else ok = false;
+      }
+      if (ok) go(p + 1, s + piece.length, n, next);
+    }
+  })(0, 0, 0, []);
+  return best;
+}
+function matchCall(call, pieces) {
+  if (!pieces.length) return { tier: 0, at: [] };
+  var letters = pieces.join('').replace(/\?/g, '');
+  var m = place(call, pieces, 0);
+  if (m) return { tier: 0, at: m.at };
+  if (letters.length >= 3) {
+    m = place(call, pieces, letters.length >= 5 ? 2 : 1);
+    if (m) return { tier: m.near === 1 ? 1 : 3, at: m.at, near: true };
+    m = place(call, letters.split(''), 0);
+    if (m && pieces.join('').indexOf('?') < 0) return { tier: 2, at: m.at, gaps: true };
+  }
+  if (letters.length >= 4) {
+    m = place(call, pieces, 1, true);
+    if (m) return { tier: 4, at: m.at, off: true };
+  }
+  return null;
+}
+function wordHit(s, w) {
+  return (s.name + ' ' + s.town + ' ' + s.alias).toUpperCase().split(/[^A-Z]+/).some(function (x) {
+    return x.indexOf(w) === 0 || NICK.some(function (g) { return g.indexOf(x) >= 0 && g.indexOf(w) >= 0; });
+  });
+}
+function search(stations, query) {
+  var tokens = query.toUpperCase().split(/[^A-Z0-9?]+/).filter(Boolean);
+  if (!tokens.length) return { list: [], total: 0 };
+  function run(ignoreWords) {
+    var hits = [];
+    stations.forEach(function (s) {
+      var best = null;
+      // 4+ letters is a name or town. Exactly 3 letters could be a suffix or a name, so try both.
+      var maybe = tokens.filter(function (t) { return /^[A-Z]{3}$/.test(t); });
+      for (var bits = 0; bits < (1 << Math.min(maybe.length, 3)); bits++) {
+        var words = [], pieces = [], k = 0;
+        tokens.forEach(function (t) {
+          if (/^[A-Z]{4,}$/.test(t)) words.push(t);
+          else if (/^[A-Z]{3}$/.test(t)) { (bits >> k & 1 ? words : pieces).push(t); k++; }
+          else pieces.push(t);
+        });
+        if (ignoreWords && bits) continue;
+        if (!pieces.length && (ignoreWords || !words.length)) continue;
+        if (!ignoreWords && !words.every(function (w) { return wordHit(s, w); })) continue;
+        var m = matchCall(s.call, pieces);
+        if (m && (!best || m.tier < best.tier)) best = m;
+      }
+      if (best) hits.push({ s: s, m: best });
+    });
+    return hits;
+  }
+  var hits = run(false), dropped = false;
+  if (!hits.length && tokens.some(function (t) { return /^[A-Z]{4,}$/.test(t); })) { hits = run(true); dropped = hits.length > 0; }
+  function rank(s) { return s.status === 'former' ? 1 : s.status ? 2 : 0; }
+  hits.sort(function (a, b) {
+    return a.m.tier - b.m.tier || b.s.seen - a.s.seen || rank(b.s) - rank(a.s) || a.s.call.localeCompare(b.s.call);
+  });
+  return { list: hits, total: hits.length, dropped: dropped };
+}
+
+if (typeof document === 'undefined') { module.exports = { importText: importText, buildStations: buildStations, search: search, emptyDb: emptyDb }; return; }
+
+/* ---------- page ---------- */
+var $ = function (id) { return document.getElementById(id); };
+var db = emptyDb(), stations = [], current = [];
+try { db = Object.assign(emptyDb(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
+
+function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
+function openData(open) { $('data').hidden = !open; $('toggle').setAttribute('aria-expanded', String(open)); $('toggle').textContent = open ? 'Close lists' : 'Station lists'; }
+function qrz(call, cls) {
+  var a = el('a', 'btn ' + (cls || ''), 'QRZ'); a.href = 'https://www.qrz.com/db/' + encodeURIComponent(call); a.target = '_blank'; a.rel = 'noopener noreferrer';
+  a.setAttribute('aria-label', 'Open ' + call + ' on QRZ.com'); return a;
+}
+function why(hit) {
+  var s = hit.s, bits = [];
+  if (s.town) bits.push(s.town);
+  if (s.seen) bits.push(s.seen + (s.seen === 1 ? ' check-in' : ' check-ins'));
+  if (s.status === 'former') bits.push('former member'); else if (s.status) bits.push(s.status === 'roster' ? 'on roster' : s.status);
+  if (hit.m.near) bits.push('sounds similar'); if (hit.m.off) bits.push('one character different'); if (hit.m.gaps) bits.push('letters in between');
+  return bits.join(' · ');
+}
+function copy(call) {
+  function say(ok) { $('status').textContent = ok ? call + ' copied' : 'Could not copy ' + call; }
+  function old() { var t = el('textarea'); t.value = call; document.body.appendChild(t); t.select(); var ok = false; try { ok = document.execCommand('copy'); } catch (e) {} t.remove(); $('q').focus(); say(ok); }
+  if (navigator.clipboard) navigator.clipboard.writeText(call).then(function () { say(true); }, old); else old();
+}
+function render() {
+  var q = $('q').value.trim(), r = search(stations, q), list = $('results');
+  current = r.list.slice(0, 12);
+  list.textContent = '';
+  $('help').hidden = !!q;
+  current.forEach(function (hit, i) {
+    var li = el('li', i ? '' : 'first'), b = el('button', 'pick'), call = el('span', 'call');
+    hit.s.call.split('').forEach(function (ch, x) {
+      var a = hit.m.at[x]; call.appendChild(a ? el('mark', a === 2 ? 'near' : '', ch) : document.createTextNode(ch));
+    });
+    b.appendChild(call); b.appendChild(el('span', 'who', hit.s.name || 'No name on file')); b.appendChild(el('span', 'why', why(hit)));
+    b.title = 'Copy ' + hit.s.call; b.setAttribute('aria-label', 'Copy ' + hit.s.call + ', ' + (hit.s.name || 'no name') + ', ' + why(hit));
+    b.addEventListener('click', function () { copy(hit.s.call); });
+    li.appendChild(b); li.appendChild(qrz(hit.s.call)); list.appendChild(li);
+  });
+  var typed = cleanCall(q), full = /^[A-Z]{1,2}\d[A-Z]{1,3}$/.test(typed) && !stations.some(function (s) { return s.call === typed; });
+  if (full && q) {
+    var li = el('li'), box = el('div', 'pick'); box.appendChild(el('span', 'call', typed)); box.appendChild(el('span', 'why', 'As typed. Not in your lists.'));
+    li.appendChild(box); li.appendChild(qrz(typed)); list.appendChild(li);
+  }
+  var msg = '';
+  if (!stations.length) msg = 'No station lists loaded yet.';
+  else if (!q) msg = stations.length + ' stations ready';
+  else if (!r.total) msg = 'No match in your lists. Try fewer letters, or ? for one you are unsure of.';
+  else msg = (r.dropped ? 'Nobody by that name fits, so this ignores it. ' : '') + (r.total > 12 ? 'Top 12 of ' + r.total + '. Add another letter or a name.' : r.total + (r.total === 1 ? ' match' : ' matches'));
+  $('status').textContent = msg;
+}
+function refresh() { stations = buildStations(db); render(); }
+function load(text, label) {
+  var next = JSON.parse(JSON.stringify(db)), r = importText(text, next), bad = false, lines = [];
+  if (!r.tables) { bad = true; lines.push(label + ': no "callsign" heading found. The first line needs column names.'); }
+  else {
+    try { localStorage.setItem(KEY, JSON.stringify(next)); } catch (e) { lines.push('This browser would not save the list, so it will be gone when you close the page.'); bad = true; }
+    db = next;
+    var parts = [];
+    if (r.history) parts.push(r.history + ' check-ins'); if (r.stats) parts.push(r.stats + ' station totals'); if (r.roster) parts.push(r.roster + ' roster entries');
+    lines.push(label + ': ' + (parts.join(', ') || 'nothing') + ' loaded.');
+    if (r.unused) lines.push('Ignored ' + r.unused + (r.unused === 1 ? ' table' : ' tables') + ' with no names, dates or check-in counts.');
+    if (r.skipped.length) lines.push('Skipped ' + r.skipped.length + ' without a clear callsign: ' + r.skipped.slice(0, 8).join(', '));
+  }
+  refresh();
+  return { text: lines.join('\n'), bad: bad };
+}
+function show(results) { $('msg').textContent = results.map(function (r) { return r.text; }).join('\n'); $('msg').className = results.some(function (r) { return r.bad; }) ? 'bad' : ''; }
+
+$('q').addEventListener('input', render);
+$('q').addEventListener('keydown', function (e) { if (e.key === 'Enter' && current[0]) copy(current[0].s.call); });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { $('q').value = ''; render(); $('q').focus(); } });
+$('reset').addEventListener('click', function () { $('q').value = ''; render(); $('q').focus(); });
+$('toggle').addEventListener('click', function () { openData($('data').hidden); });
+$('load').addEventListener('click', function () { var r = load($('paste').value, 'Pasted list'); show([r]); if (!r.bad) $('paste').value = ''; });
+$('file').addEventListener('change', function () {
+  var files = Array.from(this.files), input = this;
+  Promise.all(files.map(function (f) { return f.text(); })).then(function (texts) { show(texts.map(function (t, i) { return load(t, files[i].name); })); input.value = ''; });
+});
+$('clear').addEventListener('click', function () {
+  if (!window.confirm('Delete every station list from this browser?')) return;
+  try { localStorage.removeItem(KEY); } catch (e) {} db = emptyDb(); refresh(); show([{ text: 'All lists deleted.' }]);
+});
+refresh();
+openData(!stations.length);
+})();
+</script>
+</body>
+</html>
